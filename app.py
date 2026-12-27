@@ -8,22 +8,36 @@ import requests
 from flask import Flask, request, jsonify
 
 # ============ CONFIG ============
-ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "prime07_secret_change_me")
-DEFAULT_UPSTREAM_KEY = os.environ.get("UPSTREAM_KEY", "")  # fallback
+ADMIN_SECRET = os.environ.get("ADMIN_SECRET", "prime07")
+DEFAULT_UPSTREAM_KEY = os.environ.get("UPSTREAM_KEY", "ADITYA-LIFE-USER-BKEN8YL7")
 UPSTREAM_BASE = "https://dataleaker.vercel.app/api/number"
 PORT = int(os.environ.get("PORT", 5000))
 DATA_FILE = Path("data.json")
 
-# ============ STORAGE (JSON FILE) ============
+# ============ STORAGE ============
 def load_data():
     if DATA_FILE.exists():
         try:
-            return json.loads(DATA_FILE.read_text())
+            d = json.loads(DATA_FILE.read_text())
+            if not d.get("upstreamKey"):
+                d["upstreamKey"] = DEFAULT_UPSTREAM_KEY
+            if "userKeys" not in d:
+                d["userKeys"] = []
+            return d
         except Exception:
             pass
     return {
         "upstreamKey": DEFAULT_UPSTREAM_KEY,
-        "userKeys": []
+        "userKeys": [
+            {
+                "key": "prime07-default",
+                "credit": 0,
+                "initialCredit": 0,
+                "lastResetDate": today_ist(),
+                "expiresAt": None,
+                "createdAt": datetime.now(timezone.utc).isoformat()
+            }
+        ]
     }
 
 def save_data(data):
@@ -36,8 +50,8 @@ def today_ist():
     return datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
 
 def is_admin():
-    s = request.headers.get("x-admin-secret") or request.args.get("secret")
-    return s == ADMIN_SECRET
+    s = request.headers.get("x-admin-secret") or request.args.get("secret") or ""
+    return s.strip() == ADMIN_SECRET.strip()
 
 # ============ APP ============
 app = Flask(__name__)
@@ -45,8 +59,8 @@ app = Flask(__name__)
 # ---------- PUBLIC API ----------
 @app.route("/api/number")
 def api_number():
-    user_key = request.args.get("key")
-    number = request.args.get("number")
+    user_key = (request.args.get("key") or "").strip()
+    number = (request.args.get("number") or "").strip()
 
     if not number:
         return jsonify({"error": "Missing number parameter"}), 400
@@ -54,10 +68,6 @@ def api_number():
     data = load_data()
     upstream_key = data.get("upstreamKey") or DEFAULT_UPSTREAM_KEY
 
-    if not upstream_key:
-        return jsonify({"error": "Upstream key not configured. Save it from admin panel."}), 500
-
-    # Validate user key (if provided)
     uk = None
     if user_key:
         uk = next((k for k in data["userKeys"] if k["key"] == user_key), None)
@@ -73,7 +83,7 @@ def api_number():
             except Exception:
                 pass
 
-        # Credit check + daily reset
+        # Daily credit reset + check
         if uk["credit"] > 0:
             today = today_ist()
             if uk.get("lastResetDate") != today:
@@ -83,7 +93,7 @@ def api_number():
             if uk["credit"] <= 0:
                 return jsonify({"error": "Daily credit limit exceeded. Try again tomorrow."}), 429
 
-    # ===== CALL UPSTREAM (dataleaker.vercel.app) =====
+    # Call upstream
     try:
         r = requests.get(
             UPSTREAM_BASE,
@@ -94,11 +104,14 @@ def api_number():
     except Exception as e:
         return jsonify({"error": f"Upstream error: {e}"}), 500
 
-    # Replace developer
-    if result.get("developer") == "Aditya":
-        result["developer"] = "prime_07"
+    # Replace developer Aditya -> prime_07
+    if isinstance(result, dict):
+        if result.get("developer") == "Aditya":
+            result["developer"] = "prime_07"
+        elif "developer" in result:
+            result["developer"] = "prime_07"
 
-    # Deduct credit
+    # Deduct credit if > 0
     if uk and uk["credit"] > 0:
         uk["credit"] -= 1
         save_data(data)
@@ -112,16 +125,14 @@ def admin_config():
         return jsonify({"error": "Unauthorized"}), 401
 
     data = load_data()
-
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
-        if "upstreamKey" in body:
+        if body.get("upstreamKey"):
             data["upstreamKey"] = body["upstreamKey"].strip()
             save_data(data)
 
     uk = data.get("upstreamKey", "")
     masked = (uk[:10] + "..." + uk[-4:]) if len(uk) > 16 else uk
-
     return jsonify({
         "upstreamKeySet": bool(uk),
         "upstreamKeyMasked": masked,
@@ -150,14 +161,13 @@ def admin_create_key():
             exp = None
 
     uk = {
-        "key": secrets.token_hex(24),
+        "key": secrets.token_hex(16),
         "credit": credit,
         "initialCredit": credit,
         "lastResetDate": today_ist(),
         "expiresAt": exp,
         "createdAt": datetime.now(timezone.utc).isoformat()
     }
-
     data = load_data()
     data["userKeys"].append(uk)
     save_data(data)
@@ -176,7 +186,7 @@ def admin_delete_key(key):
 def healthz():
     return "OK"
 
-# ---------- ADMIN PANEL (HTML) ----------
+# ---------- ADMIN PANEL HTML ----------
 ADMIN_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -184,45 +194,45 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>prime_07 Admin</title>
 <style>
-  body{font-family:system-ui,Arial,sans-serif;max-width:900px;margin:30px auto;padding:0 16px;background:#0d1117;color:#e6edf3}
+  body{font-family:system-ui,Arial,sans-serif;max-width:900px;margin:20px auto;padding:0 14px;background:#0d1117;color:#e6edf3}
   h1{color:#58a6ff;margin-bottom:4px}
-  small{color:#8b949e}
-  input,button{padding:8px 12px;margin:4px;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#e6edf3;font-size:14px}
-  button{background:#238636;border:none;cursor:pointer}
+  h3{margin-bottom:6px}
+  small{color:#8b949e;display:block;margin-bottom:6px}
+  input,button{padding:10px 12px;margin:4px 0;border-radius:6px;border:1px solid #30363d;background:#161b22;color:#e6edf3;font-size:14px;box-sizing:border-box}
+  input{width:100%;max-width:420px}
+  button{background:#238636;border:none;cursor:pointer;font-weight:600}
   button:hover{background:#2ea043}
   button.del{background:#da3633}
-  button.del:hover{background:#f85149}
-  .row{border:1px solid #30363d;padding:10px;border-radius:8px;margin:8px 0;font-family:monospace;font-size:13px;word-break:break-all;background:#161b22}
+  button.test{background:#1f6feb}
+  .row{border:1px solid #30363d;padding:10px;border-radius:8px;margin:8px 0;font-family:monospace;font-size:12px;word-break:break-all;background:#161b22}
   .ok{color:#3fb950}
   .err{color:#f85149}
-  hr{border-color:#30363d;margin:20px 0}
+  hr{border-color:#30363d;margin:18px 0}
   code{background:#161b22;padding:2px 6px;border-radius:4px;color:#79c0ff}
-  .warn{background:#3d2a00;border:1px solid #9e6a03;padding:10px;border-radius:8px;margin:10px 0}
 </style>
 </head>
 <body>
 <h1>prime_07 API Admin</h1>
-<small>No database • JSON file storage • Render free tier</small>
+<small>Admin Password: <b>prime07</b> (Render env <code>ADMIN_SECRET</code> দিলে সেটাই লাগবে)</small>
 
 <hr>
 <h3>🔐 Admin Login</h3>
-<input id="secret" type="password" placeholder="Admin Secret" size="40">
-<button onclick="saveSecret()">Save</button>
+<input id="secret" type="password" placeholder="Admin Password (prime07)" autocomplete="off" autocorrect="off" spellcheck="false">
 <span id="authStatus"></span>
 
 <hr>
 <h3>🔑 Upstream API Key (dataleaker)</h3>
-<p><small>এই key দিয়ে তোমার সার্ভার <code>dataleaker.vercel.app</code>-এ কল করবে।</small></p>
-<input id="upstream" type="text" placeholder="ADITYA-LIFE-USER-..." size="50">
+<small>ডিফল্টভাবে আপনার key সেট করা আছে। চাইলে বদলাতে পারবেন।</small>
+<input id="upstream" type="text" placeholder="ADITYA-LIFE-USER-..." autocomplete="off">
 <button onclick="saveUpstream()">💾 Save Upstream Key</button>
 <div id="upstreamStatus"></div>
 
 <hr>
 <h3>➕ Create User API Key</h3>
 <input id="credit" type="number" placeholder="Credit (0 = permanent)" value="0" min="0">
-<input id="expires" type="date" title="Expiry (optional)">
+<input id="expires" type="date">
 <button onclick="createKey()">Create User Key</button>
-<p><small>credit = 0 → permanent/unlimited • credit = N → দিনে N কল, রাত ১২টা (IST) এ রিসেট</small></p>
+<small>credit = 0 → permanent • credit = N → দিনে N কল (রাত ১২টা IST এ রিসেট)</small>
 
 <hr>
 <h3>📋 User Keys</h3>
@@ -230,93 +240,117 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 <div id="keys"></div>
 
 <hr>
-<h3>📡 API Usage</h3>
-<p><code>/api/number?key=USER_KEY&amp;number=8527512383</code></p>
-<p><small>ইউজার শুধু তোমার URL-এ কল করবে। Upstream key কখনো দেখবে না।</small></p>
+<h3>📡 Test API</h3>
+<input id="testNumber" type="text" value="8527512383" placeholder="Number">
+<input id="testKey" type="text" value="prime07-default" placeholder="User Key">
+<button class="test" onclick="testApi()">▶ Test Call</button>
+<pre id="testResult" class="row"></pre>
 
 <script>
-let secret = localStorage.getItem("prime07_secret") || "";
+const $ = id => document.getElementById(id);
 
-function saveSecret(){
-  secret = document.getElementById("secret").value.trim();
-  localStorage.setItem("prime07_secret", secret);
-  document.getElementById("authStatus").innerHTML =
-    secret ? '<span class="ok">✓ Saved</span>' : '<span class="err">Empty</span>';
-  loadConfig();
+// প্রতিবার সরাসরি ইনপুট বক্স থেকে পাসওয়ার্ড নেওয়া হবে (Save ভুলে গেলেও কাজ করবে)
+function getSecret(){
+  return ($("secret").value || localStorage.getItem("prime07_secret") || "prime07").trim();
 }
+$("secret").addEventListener("input", e => {
+  localStorage.setItem("prime07_secret", e.target.value.trim());
+});
 
 async function api(path, opts={}){
-  opts.headers = Object.assign({}, opts.headers, {"x-admin-secret": secret});
+  opts.headers = Object.assign({}, opts.headers, {
+    "x-admin-secret": getSecret(),
+    "Content-Type": "application/json"
+  });
   const r = await fetch(path, opts);
   const t = await r.text();
-  try { return {status:r.status, data:JSON.parse(t)}; }
-  catch { return {status:r.status, data:t}; }
+  let data;
+  try { data = JSON.parse(t); } catch { data = t; }
+  return {status: r.status, data};
 }
 
 async function loadConfig(){
   const {status, data} = await api("/admin/config");
-  const s = document.getElementById("upstreamStatus");
-  if (status !== 200){ s.innerHTML = `<p class="err">Error: ${JSON.stringify(data)}</p>`; return; }
-  s.innerHTML = data.upstreamKeySet
-    ? `<p class="ok">✓ Upstream key configured: <code>${data.upstreamKeyMasked}</code></p>`
-    : `<p class="err">✗ Upstream key not set. Paste ADITYA-LIFE-... above and save.</p>`;
+  const el = $("upstreamStatus");
+  if (status !== 200){
+    el.innerHTML = `<p class="err">❌ ${data.error || JSON.stringify(data)} — পাসওয়ার্ড চেক করুন (prime07)</p>`;
+    return;
+  }
+  el.innerHTML = data.upstreamKeySet
+    ? `<p class="ok">✅ Upstream key সেট আছে: <code>${data.upstreamKeyMasked}</code></p>`
+    : `<p class="err">❌ Upstream key সেট নেই</p>`;
+  loadKeys();
 }
 
 async function saveUpstream(){
-  const key = document.getElementById("upstream").value.trim();
-  if (!key){ alert("Key is empty"); return; }
+  const key = $("upstream").value.trim();
+  if (!key){ alert("Upstream key লিখুন"); return; }
   const {status, data} = await api("/admin/config", {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
     body: JSON.stringify({upstreamKey: key})
   });
   if (status !== 200){ alert("Error: " + JSON.stringify(data)); return; }
-  document.getElementById("upstream").value = "";
+  alert("✅ Upstream key সেভ হয়েছে");
+  $("upstream").value = "";
   loadConfig();
 }
 
 async function loadKeys(){
   const {status, data} = await api("/admin/keys");
   if (status !== 200){
-    document.getElementById("keys").innerHTML = `<p class="err">Error: ${JSON.stringify(data)}</p>`;
+    $("keys").innerHTML = `<p class="err">❌ ${data.error || "Error"}</p>`;
     return;
   }
-  document.getElementById("keys").innerHTML = data.map(k => `
+  if (!data.length){
+    $("keys").innerHTML = "<p>কোনো key নেই।</p>";
+    return;
+  }
+  $("keys").innerHTML = data.map(k => `
     <div class="row">
       <b>Key:</b> ${k.key}<br>
-      <b>Credit:</b> ${k.credit} / ${k.initialCredit}
-        ${k.credit === 0 ? '<span class="ok">(permanent)</span>' : ''}<br>
+      <b>Credit:</b> ${k.credit} / ${k.initialCredit} ${k.credit === 0 ? '<span class="ok">(permanent)</span>' : ''}<br>
       <b>Last Reset:</b> ${k.lastResetDate}<br>
       <b>Expires:</b> ${k.expiresAt || 'never'}<br>
       <button class="del" onclick="delKey('${k.key}')">🗑 Delete</button>
     </div>
-  `).join("") || "<p>No user keys yet.</p>";
+  `).join("");
 }
 
 async function createKey(){
-  const credit = Number(document.getElementById("credit").value || 0);
-  const expires = document.getElementById("expires").value || null;
+  const credit = Number($("credit").value || 0);
+  const expires = $("expires").value || null;
   const {status, data} = await api("/admin/keys", {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
     body: JSON.stringify({credit, expiresAt: expires})
   });
   if (status !== 200){ alert("Error: " + JSON.stringify(data)); return; }
-  alert("✅ Created!\n\nKey: " + data.key + "\nCredit: " + data.credit);
+  alert("✅ Key তৈরি হয়েছে:\n\n" + data.key);
   loadKeys();
 }
 
 async function delKey(key){
   if (!confirm("Delete this key?")) return;
-  await api("/admin/keys/" + key, {method: "DELETE"});
+  await api("/admin/keys/" + encodeURIComponent(key), {method: "DELETE"});
   loadKeys();
 }
 
-if (secret){
-  document.getElementById("secret").value = secret;
-  loadConfig();
-  loadKeys();
+async function testApi(){
+  const num = $("testNumber").value.trim();
+  const key = $("testKey").value.trim();
+  $("testResult").textContent = "Loading...";
+  try {
+    const r = await fetch(`/api/number?key=${encodeURIComponent(key)}&number=${encodeURIComponent(num)}`);
+    const t = await r.text();
+    $("testResult").textContent = "HTTP " + r.status + "\n" + t;
+  } catch(e){
+    $("testResult").textContent = "Error: " + e;
+  }
 }
+
+// init
+const saved = localStorage.getItem("prime07_secret");
+if (saved) $("secret").value = saved;
+loadConfig();
 </script>
 </body>
 </html>
